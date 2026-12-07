@@ -109,6 +109,10 @@ sast-report: $(GOSEC)
 test:
 	go test ./...
 
+# Restrict package(s) used for testing, used for test-docker and
+# test-docker-watch targets, e.g. make test-docker PKG=./pkg/config/...
+PKG ?= ./...
+
 .PHONY: test-docker
 test-docker:
 	@docker build -t vpn-test -f Dockerfile.test .
@@ -116,7 +120,7 @@ test-docker:
 		-v $(REPO_ROOT):/src \
 		-w /src \
 		vpn-test \
-		ginkgo run --race --v ./...
+		ginkgo run --race --v $(PKG)
 
 .PHONY: build
 build: build-vpn-server build-vpn-client
