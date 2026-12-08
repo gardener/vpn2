@@ -26,11 +26,11 @@ var DefaultTunnelControllerConfig = &TunnelController{
 }
 
 func GetTunnelControllerConfig(log logr.Logger) (*TunnelController, error) {
-	cfg := DefaultTunnelControllerConfig
-	if err := env.Parse(cfg); err != nil {
-		return cfg, err
+	cfg := *DefaultTunnelControllerConfig
+	if err := env.Parse(&cfg); err != nil {
+		return &cfg, err
 	}
 
 	log.Info("config parsed", "config", cfg)
-	return cfg, nil
+	return &cfg, nil
 }
