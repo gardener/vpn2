@@ -53,7 +53,7 @@ func run(ctx context.Context, log logr.Logger) error {
 		return err
 	}
 
-	c := tunnel.NewController(cfg)
+	c := tunnel.NewController(&cfg)
 	runReadinessServer(c, log)
 
 	return c.Run(ctx, log)

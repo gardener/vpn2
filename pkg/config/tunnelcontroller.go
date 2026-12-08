@@ -25,9 +25,9 @@ var DefaultTunnelControllerConfig = &TunnelController{
 	WatchdogThreshold:  constants.WatchdogThreshold,
 }
 
-func GetTunnelControllerConfig(log logr.Logger) (*TunnelController, error) {
-	cfg := DefaultTunnelControllerConfig
-	if err := env.Parse(cfg); err != nil {
+func GetTunnelControllerConfig(log logr.Logger) (TunnelController, error) {
+	cfg := *DefaultTunnelControllerConfig
+	if err := env.Parse(&cfg); err != nil {
 		return cfg, err
 	}
 
