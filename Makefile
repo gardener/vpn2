@@ -122,6 +122,16 @@ test-docker:
 		vpn-test \
 		ginkgo run --race --v $(PKG)
 
+.PHONY: test-docker-watch
+test-docker-watch:
+	@docker build -t vpn-test -f Dockerfile.test .
+	@docker run --rm -it --init --cap-add NET_ADMIN --cap-add MKNOD --privileged \
+		-v $(REPO_ROOT):/src \
+		-v vpn-test-gocache:/root/.cache/go-build \
+		-w /src \
+		vpn-test \
+		ginkgo watch --race -v $(PKG)
+
 .PHONY: build
 build: build-vpn-server build-vpn-client
 
