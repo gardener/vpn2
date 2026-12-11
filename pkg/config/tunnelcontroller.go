@@ -18,15 +18,20 @@ type TunnelController struct {
 	WatchdogCooldown   int `env:"WATCHDOG_COOLDOWN"`
 }
 
-var DefaultTunnelControllerConfig = &TunnelController{
-	HAVPNClients:       2,
-	WatchdogWindowSize: constants.WatchdogWindowSize,
-	WatchdogCooldown:   constants.WatchdogCooldown,
-	WatchdogThreshold:  constants.WatchdogThreshold,
+// DefaultTunnelControllerConfig returns an independent copy of the default
+// tunnel controller config.
+func DefaultTunnelControllerConfig() TunnelController {
+	return TunnelController{
+		HAVPNClients:       2,
+		WatchdogWindowSize: constants.WatchdogWindowSize,
+		WatchdogCooldown:   constants.WatchdogCooldown,
+		WatchdogThreshold:  constants.WatchdogThreshold,
+	}
 }
 
+// GetTunnelControllerConfig parses env vars and returns config object
 func GetTunnelControllerConfig(log logr.Logger) (TunnelController, error) {
-	cfg := *DefaultTunnelControllerConfig
+	cfg := DefaultTunnelControllerConfig()
 	if err := env.Parse(&cfg); err != nil {
 		return cfg, err
 	}

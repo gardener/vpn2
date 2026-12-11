@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	"go.uber.org/zap/zapcore"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 
 	"github.com/gardener/vpn2/pkg/config"
@@ -43,7 +44,7 @@ func (b *lockedBuffer) String() string {
 var _ = Describe("Tunnel controller helpers", func() {
 	Describe("NewController", func() {
 		It("initializes the controller map and nextClean", func() {
-			c := NewController(config.DefaultTunnelControllerConfig)
+			c := NewController(ptr.To(config.DefaultTunnelControllerConfig()))
 			Expect(c).NotTo(BeNil())
 			Expect(c.kubeApiservers).NotTo(BeNil())
 			Expect(c.nextClean.After(time.Now())).To(BeTrue())
@@ -131,7 +132,7 @@ var _ = Describe("Controller Run", Serial, func() {
 		cfg = &config.VPNClient{
 			IsShootClient:  true,
 			HAVPNServers:   uint(2),
-			VPNNetwork:     network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()),
+			VPNNetwork:     config.DefaultVPNNetwork(),
 			VPNClientIndex: 0,
 			BondingMode:    constants.BondingModeActiveBackup,
 		}
@@ -141,7 +142,7 @@ var _ = Describe("Controller Run", Serial, func() {
 		Expect(err).NotTo(HaveOccurred())
 
 		// Launch controller
-		c = NewController(config.DefaultTunnelControllerConfig)
+		c = NewController(ptr.To(config.DefaultTunnelControllerConfig()))
 		// run controller in background
 		go func() {
 			// Run may block; we ignore returned error for the test run

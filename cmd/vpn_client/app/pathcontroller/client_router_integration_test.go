@@ -30,6 +30,7 @@ import (
 	"github.com/vishvananda/netlink"
 	"github.com/vishvananda/netns"
 
+	"github.com/gardener/vpn2/pkg/config"
 	"github.com/gardener/vpn2/pkg/constants"
 	"github.com/gardener/vpn2/pkg/network"
 )
@@ -95,8 +96,8 @@ func runPolicyRoutingScenario(enableIPv4, enableIPv6 bool) {
 	rt1 := "rt1" + suffix
 
 	clientNetIPs := []net.IP{
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 0),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 1),
 	}
 	// Convert []net.IP to []netip.Addr
 	clientIPs, err := network.IPtoAddr(clientNetIPs)
@@ -389,8 +390,8 @@ func runNonShootTrafficUnmarkedScenario() {
 	)
 
 	clientNetIPs := []net.IP{
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 0),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 1),
 	}
 	clientIPs, err := network.IPtoAddr(clientNetIPs)
 	Expect(err).NotTo(HaveOccurred())
@@ -623,8 +624,8 @@ func runFwmarkSwitchUnderLoadScenario() {
 	rt1 := "fwr1" + suffix
 
 	clientNetIPs := []net.IP{
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 0),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 1),
 	}
 	clientIPs, err := network.IPtoAddr(clientNetIPs)
 	Expect(err).NotTo(HaveOccurred())
@@ -1043,8 +1044,8 @@ func runOverlapMarkScenario() {
 	)
 
 	clientNetIPs := []net.IP{
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 0),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 1),
 	}
 	clientIPs, err := network.IPtoAddr(clientNetIPs)
 	Expect(err).NotTo(HaveOccurred())
@@ -1220,8 +1221,8 @@ func ipv6ConntrackAvailable() bool {
 // without crashing. AddFWmarkRule must tolerate EEXIST.
 func runRestartEXISTScenario() {
 	clientNetIPs := []net.IP{
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 0),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 1),
 	}
 	clientIPs, err := network.IPtoAddr(clientNetIPs)
 	Expect(err).NotTo(HaveOccurred())
@@ -1291,8 +1292,8 @@ func runRestartEXISTScenario() {
 // a duplicate at a wrong position, leaving the chain in an incorrect state.
 func runRestartMidFailoverScenario() {
 	clientNetIPs := []net.IP{
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
-		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 0),
+		network.BondingShootClientIP(config.DefaultVPNNetwork().ToIPNet(), 1),
 	}
 	clientIPs, err := network.IPtoAddr(clientNetIPs)
 	Expect(err).NotTo(HaveOccurred())

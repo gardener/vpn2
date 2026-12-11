@@ -9,6 +9,11 @@ import (
 	"github.com/gardener/vpn2/pkg/network"
 )
 
-func getVPNNetworkDefault() (network.CIDR, error) {
-	return network.CIDR(constants.DefaultVPNNetwork), nil
+// DefaultVPNNetwork returns an independent copy of the VPN IPv6 network
+func DefaultVPNNetwork() network.CIDR {
+	cidr, err := network.ParseIPNet(constants.DefaultVPNNetwork)
+	if err != nil {
+		panic(err) // constant is hardcoded -> programming error
+	}
+	return cidr
 }
