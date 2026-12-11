@@ -24,12 +24,10 @@ var _ = Describe("GetTunnelControllerConfig", func() {
 		}, funcr.Options{})
 	})
 
-	It("correctly copies the default configuration", func() {
-		initialDefault := *config.DefaultTunnelControllerConfig
+	It("returns the default configuration if no environment variables are set", func() {
 		cfg, err := config.GetTunnelControllerConfig(logger)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(*cfg).To(Equal(initialDefault))
-		Expect(*config.DefaultTunnelControllerConfig).To(Equal(initialDefault))
+		Expect(cfg).To(Equal(config.DefaultTunnelControllerConfig()))
 	})
 
 	It("applies the environment variable overrides", func() {
@@ -47,20 +45,16 @@ var _ = Describe("GetTunnelControllerConfig", func() {
 		Expect(cfg.WatchdogCooldown).To(Equal(30))
 	})
 
-	It("does not leak parsed values into the defaults", func() {
-		// copy the initial default configuration
-		initialDefault := *config.DefaultTunnelControllerConfig
+	It("does not carry parsed values over to later calls", func() {
 		GinkgoT().Setenv("HA_VPN_CLIENTS", "5")
 		cfg1, err := config.GetTunnelControllerConfig(logger)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(cfg1.HAVPNClients).To(Equal(5))
-		Expect(*config.DefaultTunnelControllerConfig).To(Equal(initialDefault))
 
 		GinkgoT().Setenv("HA_VPN_CLIENTS", "")
 		cfg2, err := config.GetTunnelControllerConfig(logger)
 		Expect(err).NotTo(HaveOccurred())
-		Expect(cfg2.HAVPNClients).To(Equal(initialDefault.HAVPNClients))
+		Expect(cfg2).To(Equal(config.DefaultTunnelControllerConfig()))
 		Expect(cfg1.HAVPNClients).To(Equal(5))
-		Expect(*config.DefaultTunnelControllerConfig).To(Equal(initialDefault))
 	})
 })
