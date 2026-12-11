@@ -9,13 +9,15 @@ import (
 	"github.com/go-logr/logr"
 
 	"github.com/gardener/vpn2/pkg/constants"
+	"github.com/gardener/vpn2/pkg/network"
 )
 
 type TunnelController struct {
-	HAVPNClients       int `env:"HA_VPN_CLIENTS"`
-	WatchdogWindowSize int `env:"WATCHDOG_WINDOW_SIZE"`
-	WatchdogThreshold  int `env:"WATCHDOG_THRESHOLD"`
-	WatchdogCooldown   int `env:"WATCHDOG_COOLDOWN"`
+	HAVPNClients       int          `env:"HA_VPN_CLIENTS"`
+	WatchdogWindowSize int          `env:"WATCHDOG_WINDOW_SIZE"`
+	WatchdogThreshold  int          `env:"WATCHDOG_THRESHOLD"`
+	WatchdogCooldown   int          `env:"WATCHDOG_COOLDOWN"`
+	VPNNetwork         network.CIDR `env:"VPN_NETWORK"`
 }
 
 // DefaultTunnelControllerConfig returns an independent copy of the default
@@ -26,6 +28,7 @@ func DefaultTunnelControllerConfig() TunnelController {
 		WatchdogWindowSize: constants.WatchdogWindowSize,
 		WatchdogCooldown:   constants.WatchdogCooldown,
 		WatchdogThreshold:  constants.WatchdogThreshold,
+		VPNNetwork:         DefaultVPNNetwork(),
 	}
 }
 
@@ -33,6 +36,9 @@ func DefaultTunnelControllerConfig() TunnelController {
 func GetTunnelControllerConfig(log logr.Logger) (TunnelController, error) {
 	cfg := DefaultTunnelControllerConfig()
 	if err := env.Parse(&cfg); err != nil {
+		return cfg, err
+	}
+	if err := validateVPNNetworkCIDR(cfg.VPNNetwork); err != nil {
 		return cfg, err
 	}
 
