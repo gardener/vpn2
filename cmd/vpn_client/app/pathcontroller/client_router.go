@@ -7,6 +7,7 @@ package pathcontroller
 import (
 	"context"
 	"fmt"
+	"math/rand"
 	"net/netip"
 	"slices"
 	"sync"
@@ -35,7 +36,7 @@ type clientRouter struct {
 type netRouter interface {
 	// setupRouting sets up the per-client routing tables, fwmark ip rules, and iptables mark rules.
 	setupRouting(clientIPs []netip.Addr) error
-	// setShootClientHealth redirects or restores the fwmark ip rule for clientIP based on health.
+	// setShootClientHealth redirects or restores the iptables MARK rule for clientIP based on health.
 	setShootClientHealth(clientIP netip.Addr, healthy bool, allClients []netip.Addr) error
 	// getShootClientHealth returns the current health status of each client, keyed by client IP.
 	getShootClientHealth(clientIPs []netip.Addr) (map[netip.Addr]bool, error)
@@ -117,14 +118,18 @@ func (r *clientRouter) reconcileRoutingPolicy(client netip.Addr, healthy bool, a
 	case healthy && !up:
 		r.log.Info("client recovered, restoring multi-path routing policy", "ip", client)
 	case !healthy && up:
-		// Keep at most one unhealthy client at a time. If another client is already
-		// marked unhealthy, do not mark this one unhealthy as well, otherwise the
-		// redirection would be canceled out.
+		// Only proceed if at least one healthy alternative exists. If all other clients are
+		// also unhealthy there is nowhere to redirect traffic, so leave the rules unchanged.
+		hasHealthyAlternative := false
 		for otherClient, otherHealthy := range states {
-			if otherClient != client && !otherHealthy {
-				r.log.Info("client not healthy, but doing nothing because another unhealthy client already exists", "clientIP", client, "unhealthyPeer", otherClient)
-				return
+			if otherClient != client && otherHealthy {
+				hasHealthyAlternative = true
+				break
 			}
+		}
+		if !hasHealthyAlternative {
+			r.log.Info("client not healthy, but doing nothing because no healthy clients remain", "clientIP", client)
+			return
 		}
 		r.log.Info("client not healthy, setting single-path routing policy to surviving client", "ip", client)
 		// Delete the neighbor cache entry for the failed client to avoid stale entries causing ping failures after recovery.
@@ -163,6 +168,14 @@ type netlinkRouter struct {
 	clients []netip.Addr
 	// health tracks the current health status of each client.
 	health map[netip.Addr]bool
+	// marks tracks the current mark value set in each client's iptables MARK rule.
+	// At steady state marks[ip] == FwmarkBase + clientIndex(ip). On failover it is
+	// redirected to a surviving client's mark; on failback it is restored to its own.
+	marks map[netip.Addr]int
+
+	// replaceMarkFn is called to atomically replace a client's iptables MARK rule.
+	// Defaults to network.ReplaceMarkRule; overridden in tests to avoid requiring iptables.
+	replaceMarkFn func(log logr.Logger, clientIndex, numClients, newMark int) error
 
 	log logr.Logger
 }
@@ -170,8 +183,13 @@ type netlinkRouter struct {
 func (r *netlinkRouter) setupRouting(clientIPs []netip.Addr) error {
 	r.clients = append([]netip.Addr(nil), clientIPs...)
 	r.health = make(map[netip.Addr]bool, len(clientIPs))
+	r.marks = make(map[netip.Addr]int, len(clientIPs))
+	if r.replaceMarkFn == nil {
+		r.replaceMarkFn = network.ReplaceMarkRule
+	}
 	for _, clientIP := range clientIPs {
 		r.health[clientIP] = true
+		r.marks[clientIP] = constants.FwmarkBase + network.ClientIndexFromBondingShootClientIP(clientIP.AsSlice())
 	}
 
 	var (
@@ -274,36 +292,66 @@ func (r *netlinkRouter) setupRouting(clientIPs []netip.Addr) error {
 	return nil
 }
 
-// setShootClientHealth updates the health status of a client and adjusts fwmark ip rules accordingly.
+// setShootClientHealth updates the health status of clientIP and replaces iptables MARK rules.
+//
+// On failover: the failing client's rule is redirected to a random surviving client's mark.
+// Any other unhealthy client whose rule still points at the failing client's own mark also
+// picks a new random surviving mark independently.
+//
+// On failback: only the recovering client's rule is restored to its own mark.
 func (r *netlinkRouter) setShootClientHealth(clientIP netip.Addr, healthy bool, allClients []netip.Addr) error {
 	r.health[clientIP] = healthy
-
 	clientIndex := network.ClientIndexFromBondingShootClientIP(clientIP.AsSlice())
-	mark := constants.FwmarkBase + clientIndex
-	priority := constants.FwmarkRulePriorityBase + clientIndex
+	numClients := len(allClients)
 
-	var targetTableID int
-	if healthy {
-		// Restore the client's mark to its own routing table.
-		targetTableID = constants.RoutingTableBaseID + clientIndex
-	} else {
-		// Redirect the client's mark to a surviving client's table.
+	// randomSurvivingMark returns the own mark of a randomly-chosen healthy peer of ip.
+	randomSurvivingMark := func(ip netip.Addr) (int, bool) {
+		var healthy []netip.Addr
 		for _, other := range allClients {
-			if other != clientIP && r.health[other] {
-				otherIndex := network.ClientIndexFromBondingShootClientIP(other.AsSlice())
-				targetTableID = constants.RoutingTableBaseID + otherIndex
-				break
+			if other != ip && r.health[other] {
+				healthy = append(healthy, other)
 			}
 		}
-		if targetTableID == 0 {
-			// No healthy client found — leave the rule as-is to avoid dropping all connectivity.
-			return nil
+		if len(healthy) == 0 {
+			return 0, false
 		}
+		chosen := healthy[rand.Intn(len(healthy))] // #nosec: G404 -- No cryptographic context."
+		return constants.FwmarkBase + network.ClientIndexFromBondingShootClientIP(chosen.AsSlice()), true
 	}
 
-	for _, ipv6 := range []bool{false, true} {
-		if err := network.ReplaceFWmarkRule(mark, targetTableID, priority, ipv6); err != nil {
-			return fmt.Errorf("error replacing fwmark rule for client %d: %w", clientIndex, err)
+	replaceRule := func(ip netip.Addr, newMark int) error {
+		idx := network.ClientIndexFromBondingShootClientIP(ip.AsSlice())
+		if err := r.replaceMarkFn(r.log, idx, numClients, newMark); err != nil {
+			return err
+		}
+		r.marks[ip] = newMark
+		return nil
+	}
+
+	if healthy {
+		return replaceRule(clientIP, constants.FwmarkBase+clientIndex)
+	}
+
+	// Failover: redirect this client.
+	newMark, ok := randomSurvivingMark(clientIP)
+	if !ok {
+		// No healthy peer — leave all rules as-is to avoid dropping all connectivity.
+		return nil
+	}
+	if err := replaceRule(clientIP, newMark); err != nil {
+		return err
+	}
+	// Any other unhealthy client whose rule still points at the now-failed client's own mark
+	// must also be redirected; each picks a surviving mark independently.
+	failingOwnMark := constants.FwmarkBase + clientIndex
+	for _, other := range allClients {
+		if other == clientIP || r.health[other] || r.marks[other] != failingOwnMark {
+			continue
+		}
+		if newMark, ok := randomSurvivingMark(other); ok {
+			if err := replaceRule(other, newMark); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

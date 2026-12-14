@@ -39,15 +39,7 @@ func SetMarkRules(log logr.Logger, shootNetworks []network.CIDR, numClients int,
 		// subsequent rules are skipped. For N clients, the i-th rule fires with probability
 		// 1/(N-i) given that no earlier rule matched, so the overall distribution is uniform.
 		for i := range numClients {
-			mark := strconv.Itoa(constants.FwmarkBase + i)
-			remaining := numClients - i
-			// Only fire if this connection has not been marked yet by a previous rule.
-			args := []string{"-m", "conntrack", "--ctstate", "NEW", "-m", "mark", "--mark", "0"}
-			if remaining > 1 {
-				prob := fmt.Sprintf("%f", 1.0/float64(remaining))
-				args = append(args, "-m", "statistic", "--mode", "random", "--probability", prob)
-			}
-			args = append(args, "-j", "MARK", "--set-mark", mark)
+			args := network.BuildMarkRuleArgs(i, numClients, constants.FwmarkBase+i)
 			if err := ipt.AppendUnique("mangle", constants.ShootMarkChain, args...); err != nil {
 				return fmt.Errorf("error adding mark rule for client %d: %w", i, err)
 			}

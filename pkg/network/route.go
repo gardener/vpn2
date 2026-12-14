@@ -4,10 +4,8 @@
 package network
 
 import (
-	"errors"
 	"fmt"
 	"net"
-	"syscall"
 
 	"github.com/go-logr/logr"
 	"github.com/vishvananda/netlink"
@@ -106,44 +104,6 @@ func AddLoopbackRoute(dst *net.IPNet) error {
 	}
 	if err := netlink.RouteReplace(route); err != nil {
 		return fmt.Errorf("error adding loopback route for %s: %w", dst, err)
-	}
-	return nil
-}
-
-// ReplaceFWmarkRule atomically redirects the fwmark policy rule for mark/priority to newTableID.
-// It first adds the new rule, then deletes any old rule that points to a different table. This
-// ensures there is no window where the mark is unroutable: a brief overlap with both rules present
-// is safe because both tables are valid routing tables during the transition.
-func ReplaceFWmarkRule(mark, newTableID, priority int, ipv6 bool) error {
-	family := netlink.FAMILY_V4
-	if ipv6 {
-		family = netlink.FAMILY_V6
-	}
-
-	// Add the new rule first so packets are never left without a matching rule.
-	newRule := netlink.NewRule()
-	newRule.Family = family
-	newRule.Mark = uint32(mark) // #nosec: G115 -- mark is a small non-negative constant.
-	newRule.Table = newTableID
-	newRule.Priority = priority
-	if err := netlink.RuleAdd(newRule); err != nil {
-		// If the exact rule already exists (same mark+priority+table), that is fine.
-		if !errors.Is(err, syscall.EEXIST) {
-			return fmt.Errorf("error adding ip rule fwmark %d table %d: %w", mark, newTableID, err)
-		}
-	}
-
-	// Now delete any stale rules at the same priority that point to a different table.
-	rules, err := netlink.RuleList(family)
-	if err != nil {
-		return fmt.Errorf("error listing ip rules: %w", err)
-	}
-	for _, r := range rules {
-		if r.Mark == uint32(mark) && r.Priority == priority && r.Table != newTableID { // #nosec: G115 -- mark is a small non-negative constant.
-			if err := netlink.RuleDel(&r); err != nil {
-				return fmt.Errorf("error deleting stale ip rule fwmark %d table %d: %w", mark, r.Table, err)
-			}
-		}
 	}
 	return nil
 }

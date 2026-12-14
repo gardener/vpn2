@@ -288,27 +288,24 @@ func runPolicyRoutingScenario(enableIPv4, enableIPv6 bool) {
 	Expect(health[clientIPs[0]]).To(BeTrue())
 	Expect(health[clientIPs[1]]).To(BeFalse())
 
-	By("verifying fwmark rule for unhealthy client now points to surviving client's table")
+	By("verifying iptables MARK rule for unhealthy client now sets surviving client's mark")
 	{
 		clientIndex1 := network.ClientIndexFromBondingShootClientIP(clientIPs[1].AsSlice())
-		mark1 := constants.FwmarkBase + clientIndex1
 		clientIndex0 := network.ClientIndexFromBondingShootClientIP(clientIPs[0].AsSlice())
-		survivingTableID := constants.RoutingTableBaseID + clientIndex0
-		for _, ipv6 := range []bool{false, true} {
-			family := netlink.FAMILY_V4
-			if ipv6 {
-				family = netlink.FAMILY_V6
-			}
-			rules, err := netlink.RuleList(family)
+		survivingMarkHex := fmt.Sprintf("0x%x", constants.FwmarkBase+clientIndex0)
+		for _, proto := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
+			ipt, err := network.NewIPTables(logr.Discard(), proto)
 			Expect(err).NotTo(HaveOccurred())
-			found := false
-			for _, r := range rules {
-				if r.Mark == uint32(mark1) && r.Table == survivingTableID { //nolint:gosec
-					found = true
-					break
-				}
-			}
-			Expect(found).To(BeTrue(), "mark %d should be redirected to surviving table %d (ipv6=%v)", mark1, survivingTableID, ipv6)
+			chainRules, err := ipt.List("mangle", constants.ShootMarkChain)
+			Expect(err).NotTo(HaveOccurred())
+			// ipt.List returns ["-N SHOOT_MARK", rule-at-pos-1, rule-at-pos-2, ...].
+			// clientIndex1+1 is the 1-based chain position → slice index clientIndex1+1.
+			ruleIdx := clientIndex1 + 1
+			Expect(ruleIdx).To(BeNumerically("<", len(chainRules)),
+				"SHOOT_MARK chain has fewer rules than expected (proto=%v)", proto)
+			// iptables normalises --set-mark N to --set-xmark 0xHEX/0xffffffff in listing output.
+			Expect(chainRules[ruleIdx]).To(ContainSubstring(survivingMarkHex),
+				"MARK rule at position %d should set surviving mark %s (proto=%v)", clientIndex1+1, survivingMarkHex, proto)
 		}
 	}
 
