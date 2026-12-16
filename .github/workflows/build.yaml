@@ -12,7 +12,7 @@ on:
 
 jobs:
   prepare:
-    uses: gardener/cc-utils/.github/workflows/prepare.yaml@e4c03adb1925814693db7e16a439c3f297ac7f6c # 1.2892.0
+    uses: gardener/cc-utils/.github/workflows/prepare.yaml@e01baed8d4b7da23d1bdbfeaf8c42dae4e421ea6 # 1.2893.0
     with:
       mode: ${{ inputs.mode }}
     permissions:
@@ -27,7 +27,7 @@ jobs:
       packages: write
       id-token: write
     secrets: inherit
-    uses: gardener/cc-utils/.github/workflows/oci-ocm.yaml@e4c03adb1925814693db7e16a439c3f297ac7f6c # 1.2892.0
+    uses: gardener/cc-utils/.github/workflows/oci-ocm.yaml@e01baed8d4b7da23d1bdbfeaf8c42dae4e421ea6 # 1.2893.0
     strategy:
       matrix:
         args:
@@ -66,7 +66,7 @@ jobs:
       extra-tags:
 
   sast-lint:
-    uses: gardener/cc-utils/.github/workflows/sastlint-ocm.yaml@e4c03adb1925814693db7e16a439c3f297ac7f6c # 1.2892.0
+    uses: gardener/cc-utils/.github/workflows/sastlint-ocm.yaml@e01baed8d4b7da23d1bdbfeaf8c42dae4e421ea6 # 1.2893.0
     permissions:
       contents: read
     with:
@@ -79,7 +79,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: gardener/cc-utils/.github/actions/trusted-checkout@e4c03adb1925814693db7e16a439c3f297ac7f6c # 1.2892.0
+      - uses: gardener/cc-utils/.github/actions/trusted-checkout@e01baed8d4b7da23d1bdbfeaf8c42dae4e421ea6 # 1.2893.0
       - name: run-test
         run: |
           set -euo pipefail
@@ -92,7 +92,7 @@ jobs:
           tar czf /tmp/blobs.d/verify-log.tar.gz -C /tmp/blobs.d verify-log.txt
 
       - name: add-test-result-to-component-descriptor
-        uses: gardener/cc-utils/.github/actions/export-ocm-fragments@e4c03adb1925814693db7e16a439c3f297ac7f6c # 1.2892.0
+        uses: gardener/cc-utils/.github/actions/export-ocm-fragments@e01baed8d4b7da23d1bdbfeaf8c42dae4e421ea6 # 1.2893.0
         with:
           blobs-directory: /tmp/blobs.d
           ocm-resources: |
