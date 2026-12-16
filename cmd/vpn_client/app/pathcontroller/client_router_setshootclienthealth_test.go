@@ -7,7 +7,7 @@
 package pathcontroller
 
 import (
-	"net"
+	"errors"
 	"net/netip"
 
 	"github.com/go-logr/logr"
@@ -101,9 +101,11 @@ func recoverClient(r *netlinkRouter, ip netip.Addr, clients []netip.Addr) {
 	Expect(r.setShootClientHealth(ip, true, clients)).To(Succeed())
 }
 
-// indexOfIP returns the BondingShootClientIP-derived index for ip.
-func indexOfIP(ip netip.Addr) int {
-	return network.ClientIndexFromBondingShootClientIP(net.IP(ip.AsSlice()))
+// newTestRouterWithMarkFn is like newTestRouter but lets the caller supply the replaceMarkFn.
+func newTestRouterWithMarkFn(clients []netip.Addr, fn func(logr.Logger, int, int, int) error) *netlinkRouter {
+	r := newTestRouter(clients)
+	r.replaceMarkFn = fn
+	return r
 }
 
 var _ = Describe("#netlinkRouter setShootClientHealth", func() {
@@ -391,6 +393,48 @@ var _ = Describe("#netlinkRouter setShootClientHealth", func() {
 			assertUnhealthyClientsAreRouted(r, clients)
 			recoverClient(r, clients[4], clients)
 			assertSteadyState(r, clients)
+		})
+	})
+
+	Describe("iptables error handling: health state not updated on failure", func() {
+		var clients []netip.Addr
+		markErr := errors.New("iptables error")
+
+		BeforeEach(func() {
+			clients = makeClients(2)
+		})
+
+		It("failover: health and marks are unchanged when replaceMarkFn fails", func() {
+			r := newTestRouterWithMarkFn(clients, func(_ logr.Logger, _, _, _ int) error {
+				return markErr
+			})
+			healthBefore := map[netip.Addr]bool{clients[0]: r.health[clients[0]], clients[1]: r.health[clients[1]]}
+			marksBefore := map[netip.Addr]int{clients[0]: r.marks[clients[0]], clients[1]: r.marks[clients[1]]}
+
+			err := r.setShootClientHealth(clients[0], false, clients)
+
+			Expect(err).To(MatchError(markErr))
+			Expect(r.health[clients[0]]).To(Equal(healthBefore[clients[0]]), "health must not change on iptables error")
+			Expect(r.health[clients[1]]).To(Equal(healthBefore[clients[1]]))
+			Expect(r.marks[clients[0]]).To(Equal(marksBefore[clients[0]]), "mark must not change on iptables error")
+			Expect(r.marks[clients[1]]).To(Equal(marksBefore[clients[1]]))
+		})
+
+		It("failback: health and marks are unchanged when replaceMarkFn fails", func() {
+			// Start with client 0 already failed so we can test a failing recovery.
+			r := newTestRouterWithMarkFn(clients, func(_ logr.Logger, _, _, _ int) error { return nil })
+			Expect(r.setShootClientHealth(clients[0], false, clients)).To(Succeed())
+
+			// Now make replaceMarkFn fail for the recovery attempt.
+			r.replaceMarkFn = func(_ logr.Logger, _, _, _ int) error { return markErr }
+			healthBefore := map[netip.Addr]bool{clients[0]: r.health[clients[0]], clients[1]: r.health[clients[1]]}
+			marksBefore := map[netip.Addr]int{clients[0]: r.marks[clients[0]], clients[1]: r.marks[clients[1]]}
+
+			err := r.setShootClientHealth(clients[0], true, clients)
+
+			Expect(err).To(MatchError(markErr))
+			Expect(r.health[clients[0]]).To(Equal(healthBefore[clients[0]]), "health must not change on iptables error")
+			Expect(r.marks[clients[0]]).To(Equal(marksBefore[clients[0]]), "mark must not change on iptables error")
 		})
 	})
 })

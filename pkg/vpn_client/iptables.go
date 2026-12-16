@@ -34,7 +34,9 @@ func SetMarkRules(log logr.Logger, shootNetworks []network.CIDR, numClients int,
 		// Ensure the chain exists; ignore the error if it already does.
 		_ = ipt.NewChain("mangle", constants.ShootMarkChain)
 
-		// Install one MARK rule per client. For N clients, the i-th rule fires with probability
+		// Assign marks to new connections using random distribution. Rules are guarded by
+		// "-m mark --mark 0" so only the first matching rule fires: once a mark is set,
+		// subsequent rules are skipped. For N clients, the i-th rule fires with probability
 		// 1/(N-i) given that no earlier rule matched, so the overall distribution is uniform.
 		for i := range numClients {
 			args := network.BuildMarkRuleArgs(i, numClients, constants.FwmarkBase+i)

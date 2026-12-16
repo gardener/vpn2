@@ -97,9 +97,9 @@ func (r *clientRouter) runClient(ctx context.Context, clientIP netip.Addr, allCl
 	}
 }
 
-// reconcileRoutingPolicy updates the fwmark ip rule for a single shoot client based on its health.
-// When a client becomes unhealthy, its mark is redirected to the surviving client's table.
-// When a client recovers, its mark is restored to its own routing table.
+// reconcileRoutingPolicy updates the iptables MARK rule for a single shoot client based on its health.
+// When a client becomes unhealthy, its traffic is marked for the surviving client's table.
+// When a client recovers, its traffic is restored to its own routing table.
 // If another client is already unhealthy, the new unhealthy client is ignored.
 func (r *clientRouter) reconcileRoutingPolicy(client netip.Addr, healthy bool, allClients []netip.Addr) {
 	r.mu.Lock()
@@ -312,29 +312,35 @@ func (r *netlinkRouter) setupRouting(clientIPs []netip.Addr) error {
 // picks a new random surviving mark independently.
 //
 // On failback: only the recovering client's rule is restored to its own mark.
-func (r *netlinkRouter) setShootClientHealth(clientIP netip.Addr, healthy bool, allClients []netip.Addr) error {
+func (r *netlinkRouter) setShootClientHealth(clientIP netip.Addr, healthy bool, allClients []netip.Addr) (err error) {
+	previous := r.health[clientIP]
 	r.health[clientIP] = healthy
+	defer func() {
+		if err != nil {
+			r.health[clientIP] = previous
+		}
+	}()
 	clientIndex := network.ClientIndexFromBondingShootClientIP(clientIP.AsSlice())
 	numClients := len(allClients)
 
 	// randomSurvivingMark returns the own mark of a randomly-chosen healthy peer of ip.
 	randomSurvivingMark := func(ip netip.Addr) (int, bool) {
-		var healthy []netip.Addr
+		var healthyClients []netip.Addr
 		for _, other := range allClients {
 			if other != ip && r.health[other] {
-				healthy = append(healthy, other)
+				healthyClients = append(healthyClients, other)
 			}
 		}
-		if len(healthy) == 0 {
+		if len(healthyClients) == 0 {
 			return 0, false
 		}
-		chosen := healthy[rand.Intn(len(healthy))] // #nosec: G404 -- No cryptographic context."
+		chosen := healthyClients[rand.Intn(len(healthyClients))] // #nosec: G404 -- No cryptographic context."
 		return constants.FwmarkBase + network.ClientIndexFromBondingShootClientIP(chosen.AsSlice()), true
 	}
 
 	replaceRule := func(ip netip.Addr, newMark int) error {
 		idx := network.ClientIndexFromBondingShootClientIP(ip.AsSlice())
-		if err := r.replaceMarkFn(r.log, idx, numClients, newMark); err != nil {
+		if err = r.replaceMarkFn(r.log, idx, numClients, newMark); err != nil {
 			return err
 		}
 		r.marks[ip] = newMark
@@ -351,7 +357,7 @@ func (r *netlinkRouter) setShootClientHealth(clientIP netip.Addr, healthy bool, 
 		// No healthy peer — leave all rules as-is to avoid dropping all connectivity.
 		return nil
 	}
-	if err := replaceRule(clientIP, newMark); err != nil {
+	if err = replaceRule(clientIP, newMark); err != nil {
 		return err
 	}
 	// Any other unhealthy client whose rule still points at the now-failed client's own mark
@@ -361,8 +367,8 @@ func (r *netlinkRouter) setShootClientHealth(clientIP netip.Addr, healthy bool, 
 		if other == clientIP || r.health[other] || r.marks[other] != failingOwnMark {
 			continue
 		}
-		if newMark, ok := randomSurvivingMark(other); ok {
-			if err := replaceRule(other, newMark); err != nil {
+		if newMark, ok = randomSurvivingMark(other); ok {
+			if err = replaceRule(other, newMark); err != nil {
 				return err
 			}
 		}
