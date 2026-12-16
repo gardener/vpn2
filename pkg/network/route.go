@@ -4,8 +4,10 @@
 package network
 
 import (
+	"errors"
 	"fmt"
 	"net"
+	"syscall"
 
 	"github.com/go-logr/logr"
 	"github.com/vishvananda/netlink"
@@ -80,7 +82,7 @@ func AddFWmarkRule(mark, tableID, priority int, ipv6 bool) error {
 	rule.Mark = uint32(mark) // #nosec: G115 -- mark is a small non-negative constant.
 	rule.Table = tableID
 	rule.Priority = priority
-	if err := netlink.RuleAdd(rule); err != nil {
+	if err := netlink.RuleAdd(rule); err != nil && !errors.Is(err, syscall.EEXIST) {
 		return fmt.Errorf("error adding ip rule fwmark %d table %d: %w", mark, tableID, err)
 	}
 	return nil

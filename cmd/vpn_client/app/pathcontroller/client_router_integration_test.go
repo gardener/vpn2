@@ -69,6 +69,14 @@ var _ = Describe("ClientRouter policy routing integration", Serial, func() {
 	It("overlap mode: Envoy GID traffic to real shoot CIDRs is marked, non-Envoy traffic is not", func() {
 		runOverlapMarkScenario()
 	})
+
+	It("container restart with existing fwmark ip rules does not crash (EEXIST tolerance)", func() {
+		runRestartEXISTScenario()
+	})
+
+	It("container restart mid-failover restores canonical SHOOT_MARK rules", func() {
+		runRestartMidFailoverScenario()
+	})
 })
 
 type trafficCase struct {
@@ -1205,4 +1213,166 @@ func ipv6ConntrackAvailable() bool {
 		return false
 	}
 	return strings.Contains(string(data), "src=::1")
+}
+
+// runRestartEXISTScenario verifies that calling setupRouting a second time (simulating a
+// container restart in the same network namespace where ip rules already exist) succeeds
+// without crashing. AddFWmarkRule must tolerate EEXIST.
+func runRestartEXISTScenario() {
+	clientNetIPs := []net.IP{
+		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
+		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+	}
+	clientIPs, err := network.IPtoAddr(clientNetIPs)
+	Expect(err).NotTo(HaveOccurred())
+	link0 := network.BondIP6TunnelLinkName(0)
+	link1 := network.BondIP6TunnelLinkName(1)
+
+	cleanup := func() {
+		for _, tableID := range []int{constants.RoutingTableBaseID, constants.RoutingTableBaseID + 1} {
+			_ = runIP("route", "flush", "table", fmt.Sprintf("%d", tableID))
+		}
+		for i := range 2 {
+			mark := constants.FwmarkBase + i
+			priority := constants.FwmarkRulePriorityBase + i
+			deleteAnyFWmarkRule(mark, priority, false)
+			deleteAnyFWmarkRule(mark, priority, true)
+		}
+		flushMangleMark(true, iptables.ProtocolIPv4, iptables.ProtocolIPv6)
+		_ = network.DeleteLinkByName(link0)
+		_ = network.DeleteLinkByName(link1)
+	}
+	cleanup()
+	DeferCleanup(cleanup)
+
+	Expect(runIP("link", "add", link0, "type", "dummy")).To(Succeed())
+	Expect(runIP("link", "add", link1, "type", "dummy")).To(Succeed())
+	Expect(runIP("link", "set", link0, "up")).To(Succeed())
+	Expect(runIP("link", "set", link1, "up")).To(Succeed())
+
+	netRouter := &netlinkRouter{
+		shootPodNetworks: []network.CIDR{network.ParseIPNetIgnoreError("10.250.0.0/16")},
+		seedPodNetwork:   network.ParseIPNetIgnoreError("10.10.0.0/16"),
+		log:              logr.Discard(),
+	}
+
+	By("first call to setupRouting succeeds")
+	Expect(netRouter.setupRouting(clientIPs)).To(Succeed())
+
+	By("second call to setupRouting (simulated restart) succeeds without EEXIST crash")
+	Expect(netRouter.setupRouting(clientIPs)).To(Succeed())
+
+	By("fwmark ip rules still exist after the second setupRouting call")
+	for i := range 2 {
+		mark := constants.FwmarkBase + i
+		tableID := constants.RoutingTableBaseID + i
+		for _, ipv6 := range []bool{false, true} {
+			family := netlink.FAMILY_V4
+			if ipv6 {
+				family = netlink.FAMILY_V6
+			}
+			rules, err := netlink.RuleList(family)
+			Expect(err).NotTo(HaveOccurred())
+			found := false
+			for _, r := range rules {
+				if r.Mark == uint32(mark) && r.Table == tableID { //nolint:gosec
+					found = true
+					break
+				}
+			}
+			Expect(found).To(BeTrue(), "fwmark rule mark=%d table=%d ipv6=%v missing after second setupRouting", mark, tableID, ipv6)
+		}
+	}
+}
+
+// runRestartMidFailoverScenario verifies that setupRouting restores the SHOOT_MARK chain to
+// canonical state even when a previous run left redirected (mid-failover) MARK rules.
+// Without ClearChain in setupRouting, AppendUnique would see the existing stale rule and add
+// a duplicate at a wrong position, leaving the chain in an incorrect state.
+func runRestartMidFailoverScenario() {
+	clientNetIPs := []net.IP{
+		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 0),
+		network.BondingShootClientIP(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String()).ToIPNet(), 1),
+	}
+	clientIPs, err := network.IPtoAddr(clientNetIPs)
+	Expect(err).NotTo(HaveOccurred())
+	link0 := network.BondIP6TunnelLinkName(0)
+	link1 := network.BondIP6TunnelLinkName(1)
+
+	cleanup := func() {
+		for _, tableID := range []int{constants.RoutingTableBaseID, constants.RoutingTableBaseID + 1} {
+			_ = runIP("route", "flush", "table", fmt.Sprintf("%d", tableID))
+		}
+		for i := range 2 {
+			mark := constants.FwmarkBase + i
+			priority := constants.FwmarkRulePriorityBase + i
+			deleteAnyFWmarkRule(mark, priority, false)
+			deleteAnyFWmarkRule(mark, priority, true)
+		}
+		flushMangleMark(true, iptables.ProtocolIPv4, iptables.ProtocolIPv6)
+		_ = network.DeleteLinkByName(link0)
+		_ = network.DeleteLinkByName(link1)
+	}
+	cleanup()
+	DeferCleanup(cleanup)
+
+	Expect(runIP("link", "add", link0, "type", "dummy")).To(Succeed())
+	Expect(runIP("link", "add", link1, "type", "dummy")).To(Succeed())
+	Expect(runIP("link", "set", link0, "up")).To(Succeed())
+	Expect(runIP("link", "set", link1, "up")).To(Succeed())
+
+	netRouter := &netlinkRouter{
+		shootPodNetworks: []network.CIDR{network.ParseIPNetIgnoreError("10.250.0.0/16")},
+		seedPodNetwork:   network.ParseIPNetIgnoreError("10.10.0.0/16"),
+		log:              logr.Discard(),
+	}
+
+	By("first setupRouting call installs canonical rules")
+	Expect(netRouter.setupRouting(clientIPs)).To(Succeed())
+
+	By("simulating a mid-failover state: redirect client 1's MARK rule to client 0's mark")
+	// This is what setShootClientHealth does on failover. The container is then killed
+	// (or crashes) and restarted, so the iptables state is preserved but the Go process
+	// does not know the redirected state.
+	Expect(netRouter.setShootClientHealth(clientIPs[1], false, clientIPs)).To(Succeed())
+
+	// Verify the redirected state is in place before we simulate the restart.
+	clientIndex0 := network.ClientIndexFromBondingShootClientIP(clientIPs[0].AsSlice())
+	clientIndex1 := network.ClientIndexFromBondingShootClientIP(clientIPs[1].AsSlice())
+	redirectedMarkHex := fmt.Sprintf("0x%x", constants.FwmarkBase+clientIndex0)
+	for _, proto := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
+		ipt, err := network.NewIPTables(logr.Discard(), proto)
+		Expect(err).NotTo(HaveOccurred())
+		rules, err := ipt.List("mangle", constants.ShootMarkChain)
+		Expect(err).NotTo(HaveOccurred())
+		ruleIdx := clientIndex1 + 1
+		Expect(rules[ruleIdx]).To(ContainSubstring(redirectedMarkHex),
+			"pre-restart: rule at pos %d should be redirected to mark %s (proto=%v)", clientIndex1+1, redirectedMarkHex, proto)
+	}
+
+	By("simulating a container restart: call setupRouting again on a fresh netlinkRouter")
+	// A real restart creates a new Go process with no memory of the redirected state.
+	freshRouter := &netlinkRouter{
+		shootPodNetworks: []network.CIDR{network.ParseIPNetIgnoreError("10.250.0.0/16")},
+		seedPodNetwork:   network.ParseIPNetIgnoreError("10.10.0.0/16"),
+		log:              logr.Discard(),
+	}
+	Expect(freshRouter.setupRouting(clientIPs)).To(Succeed())
+
+	By("verifying SHOOT_MARK chain is back in canonical state after restart")
+	for _, proto := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
+		ipt, err := network.NewIPTables(logr.Discard(), proto)
+		Expect(err).NotTo(HaveOccurred())
+		rules, err := ipt.List("mangle", constants.ShootMarkChain)
+		Expect(err).NotTo(HaveOccurred())
+		// Expect exactly: -N SHOOT_MARK, 2 MARK rules, CONNMARK save, CONNMARK restore = 5 entries.
+		Expect(rules).To(HaveLen(5), "SHOOT_MARK chain should have exactly 5 entries after restart (proto=%v)", proto)
+		// Each client's rule at position i+1 must set its own canonical mark.
+		for i := range 2 {
+			canonicalMarkHex := fmt.Sprintf("0x%x", constants.FwmarkBase+i)
+			ruleIdx := i + 1
+			Expect(rules[ruleIdx]).To(ContainSubstring(canonicalMarkHex),
+				"after restart: rule at pos %d should set canonical mark %s (proto=%v)", i+1, canonicalMarkHex, proto)
+		}
+	}
 }

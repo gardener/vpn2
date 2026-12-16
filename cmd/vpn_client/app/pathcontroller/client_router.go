@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/coreos/go-iptables/iptables"
 	"github.com/go-logr/logr"
 
 	"github.com/gardener/vpn2/pkg/constants"
@@ -284,6 +285,18 @@ func (r *netlinkRouter) setupRouting(clientIPs []netip.Addr) error {
 		markNets = slices.Concat(r.shootServiceNetworks, r.shootPodNetworks, r.shootNodeNetworks)
 	} else {
 		markNets = allNets
+	}
+	// Clear SHOOT_MARK before (re)installing rules so a restart mid-failover does not leave
+	// stale redirected MARK rules in place. The chain is empty for the brief moment between
+	// ClearChain and SetMarkRules
+	for _, protocol := range []iptables.Protocol{iptables.ProtocolIPv4, iptables.ProtocolIPv6} {
+		ipt, err := network.NewIPTables(r.log, protocol)
+		if err != nil {
+			return err
+		}
+		if err := ipt.ClearChain("mangle", constants.ShootMarkChain); err != nil {
+			return fmt.Errorf("error clearing SHOOT_MARK chain: %w", err)
+		}
 	}
 	if err := vpnclient.SetMarkRules(r.log, markNets, len(clientIPs), overlap); err != nil {
 		return fmt.Errorf("error setting iptables mark rules: %w", err)
