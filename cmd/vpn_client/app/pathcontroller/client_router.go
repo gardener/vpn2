@@ -360,6 +360,9 @@ func (r *netlinkRouter) setShootClientHealth(clientIP netip.Addr, healthy bool, 
 	if err = replaceRule(clientIP, newMark); err != nil {
 		return err
 	}
+	// At this point we know the redirect succeeded, so disable state rollback on error for the rest of the function.
+	previous = healthy
+
 	// Any other unhealthy client whose rule still points at the now-failed client's own mark
 	// must also be redirected; each picks a surviving mark independently.
 	failingOwnMark := constants.FwmarkBase + clientIndex

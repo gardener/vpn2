@@ -436,5 +436,31 @@ var _ = Describe("#netlinkRouter setShootClientHealth", func() {
 			Expect(r.health[clients[0]]).To(Equal(healthBefore[clients[0]]), "health must not change on iptables error")
 			Expect(r.marks[clients[0]]).To(Equal(marksBefore[clients[0]]), "mark must not change on iptables error")
 		})
+
+		It("cascade error: failing client's health stays unhealthy even when cascade replaceMarkFn fails", func() {
+			// N=3: client 1 is already unhealthy pointing at ownMark(0).
+			// client 0 fails: its own redirect succeeds, but the cascade redirect of client 1 fails.
+			// client 0 must remain unhealthy (health=false), not rolled back to healthy.
+			clients3 := makeClients(3)
+			callCount := 0
+			r := newTestRouterWithMarkFn(clients3, func(_ logr.Logger, _, _, _ int) error {
+				callCount++
+				if callCount > 1 {
+					return markErr // fail the cascade call
+				}
+				return nil
+			})
+			// Seed client 1 as already unhealthy pointing at client 0's mark so it qualifies for cascade.
+			r.health[clients3[1]] = false
+			r.marks[clients3[1]] = ownMark(0)
+
+			err := r.setShootClientHealth(clients3[0], false, clients3)
+
+			Expect(err).To(MatchError(markErr))
+			// client 0's own redirect succeeded before the cascade error, so its health must stay false.
+			Expect(r.health[clients3[0]]).To(BeFalse(), "client 0 health must remain false after its own redirect succeeded")
+			// client 0's mark was updated by the successful first call.
+			Expect(r.marks[clients3[0]]).NotTo(Equal(ownMark(0)), "client 0 mark must reflect the successful redirect")
+		})
 	})
 })
