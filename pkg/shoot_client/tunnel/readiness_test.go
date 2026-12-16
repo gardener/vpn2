@@ -2,6 +2,7 @@ package tunnel
 
 import (
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 
@@ -26,8 +27,8 @@ var _ = Describe("Controller Readiness", func() {
 
 		It("returns false if any kube apiserver is not ready", func() {
 			c.kubeApiservers = map[string]*kubeApiserverData{
-				"fd8f:6d53:b97a:1::a:6987": {creationComplete: true, lastError: nil, podIP: "10.10.0.1"},
-				"fd8f:6d53:b97a:1::a:36c3": {creationComplete: false, lastError: nil, podIP: "10.10.0.2"},
+				"fd8f:6d53:b97a:1::a:6987": {creationComplete: true, lastError: nil, podIP: net.ParseIP("10.10.0.1")},
+				"fd8f:6d53:b97a:1::a:36c3": {creationComplete: false, lastError: nil, podIP: net.ParseIP("10.10.0.2")},
 			}
 			ready, msg := c.IsReady()
 			Expect(ready).To(BeFalse())
@@ -36,7 +37,7 @@ var _ = Describe("Controller Readiness", func() {
 
 		It("returns false if any kube apiserver has an error", func() {
 			c.kubeApiservers = map[string]*kubeApiserverData{
-				"fd8f:6d53:b97a:1::a:fa56": {creationComplete: true, lastError: errors.New("fail"), podIP: "10.10.0.3"},
+				"fd8f:6d53:b97a:1::a:fa56": {creationComplete: true, lastError: errors.New("fail"), podIP: net.ParseIP("10.10.0.3")},
 			}
 			ready, msg := c.IsReady()
 			Expect(ready).To(BeFalse())
@@ -45,8 +46,8 @@ var _ = Describe("Controller Readiness", func() {
 
 		It("returns true if all kube apiservers are ready and error-free", func() {
 			c.kubeApiservers = map[string]*kubeApiserverData{
-				"fd8f:6d53:b97a:1::a:6987": {creationComplete: true, lastError: nil, podIP: "10.10.0.4"},
-				"fd8f:6d53:b97a:1::a:36c3": {creationComplete: true, lastError: nil, podIP: "10.10.0.5"},
+				"fd8f:6d53:b97a:1::a:6987": {creationComplete: true, lastError: nil, podIP: net.ParseIP("10.10.0.4")},
+				"fd8f:6d53:b97a:1::a:36c3": {creationComplete: true, lastError: nil, podIP: net.ParseIP("10.10.0.5")},
 			}
 			ready, msg := c.IsReady()
 			Expect(ready).To(BeTrue())
@@ -57,7 +58,7 @@ var _ = Describe("Controller Readiness", func() {
 	Describe("NewReadinessServer", func() {
 		It("serves /readyz with 200 when ready", func() {
 			c.kubeApiservers = map[string]*kubeApiserverData{
-				"fd8f:6d53:b97a:1::a:fa56": {creationComplete: true, lastError: nil, podIP: "10.10.0.6"},
+				"fd8f:6d53:b97a:1::a:fa56": {creationComplete: true, lastError: nil, podIP: net.ParseIP("10.10.0.6")},
 			}
 			server := c.NewReadinessServer()
 

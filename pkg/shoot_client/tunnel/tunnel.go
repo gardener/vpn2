@@ -27,6 +27,7 @@ const (
 	expirationDuration     = 10 * time.Minute
 	retriesToListen        = 30
 	retryListenWait        = 500 * time.Millisecond
+	logThrottleInterval    = 30 * time.Second
 )
 
 // NewController creates a new tunnel controller server.
@@ -41,7 +42,7 @@ func NewController(cfg *config.TunnelController) *Controller {
 type kubeApiserverData struct {
 	lock                sync.Mutex
 	log                 logr.Logger
-	podIP               string
+	podIP               net.IP
 	localAddr           net.IP
 	remoteAddr          net.IP
 	lastSeen            time.Time
@@ -57,11 +58,11 @@ func (d *kubeApiserverData) setLastSeen() {
 	d.lastSeen = time.Now()
 }
 
-func (d *kubeApiserverData) needsUpdate(podIP string) bool {
+func (d *kubeApiserverData) needsUpdate(podIP net.IP) bool {
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
-	if d.podIP != podIP {
+	if !d.podIP.Equal(podIP) {
 		d.log.Info("pod IP changed:", "old", d.podIP, "new", podIP)
 		return true
 	}
@@ -74,7 +75,7 @@ func (d *kubeApiserverData) needsUpdate(podIP string) bool {
 	return true
 }
 
-func (d *kubeApiserverData) update(podIP string) {
+func (d *kubeApiserverData) update(podIP net.IP) {
 	d.lock.Lock()
 	defer d.lock.Unlock()
 
@@ -97,15 +98,9 @@ func (d *kubeApiserverData) update(podIP string) {
 		return
 	}
 
-	ip := net.ParseIP(d.podIP)
-	if ipv4 := ip.To4(); ipv4 != nil {
-		ip = ipv4
-	}
-	if ip == nil {
-		d._setFailed(fmt.Errorf("failed to parse pod IP %s: %w", d.podIP, err))
-		return
-	}
-
+	// d.podIP is a validated host address, see admitPacket: 4 bytes for IPv4 and
+	// 16 bytes for IPv6, so its length gives the host route prefix.
+	ip := d.podIP
 	if err := network.ReplaceRoute(d.log, &net.IPNet{IP: ip, Mask: net.CIDRMask(len(ip)*8, len(ip)*8)}, link); err != nil {
 		d._setFailed(fmt.Errorf("failed to replace route %s: %w", name, err))
 		return
@@ -157,6 +152,30 @@ type Controller struct {
 	running        bool
 }
 
+// logThrottle helps rate-limit log entries so that at most one is logged per
+// interval. Use the allow method to determine whether logging is allowed at a
+// given time
+type logThrottle struct {
+	interval   time.Duration
+	last       time.Time
+	suppressed int
+}
+
+// allow reports whether an entry may be logged at time now. If ok is false,
+// the entry should be dropped and suppressed is the number of entries dropped
+// since the last logged one, including this one. If ok is true, suppressed is
+// the number of entries dropped since the previous logged one.
+func (t *logThrottle) allow(now time.Time) (suppressed int, ok bool) {
+	if t.last.IsZero() || now.Sub(t.last) >= t.interval {
+		suppressed := t.suppressed
+		t.last = now
+		t.suppressed = 0
+		return suppressed, true
+	}
+	t.suppressed++
+	return t.suppressed, false
+}
+
 // Run runs the tunnel controller
 func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 	ips, err := network.GetLinkIPAddressesByName(constants.BondDevice, network.ScopeUniverse)
@@ -168,6 +187,13 @@ func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 	}
 	if len(ips[0]) != 16 {
 		return fmt.Errorf("expected ipv6 address for %s, got %s", constants.BondDevice, ips[0])
+	}
+	if len(c.config.VPNNetwork.IP) == 0 {
+		return fmt.Errorf("VPNNetwork not configured")
+	}
+	seedSubnet := network.BondingSeedClientSubnet(c.config.VPNNetwork.ToIPNet())
+	admissionFailureThrottle := logThrottle{
+		interval: logThrottleInterval,
 	}
 
 	localBond := ips[0]
@@ -245,11 +271,18 @@ func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 			}
 			continue
 		}
+
+		podIP, err := admitPacket(clientAddr.IP, buffer[:n], seedSubnet)
+		if err != nil {
+			if suppressed, allow := admissionFailureThrottle.allow(time.Now()); allow {
+				log.Error(err, "invalid packet", "suppressed", suppressed)
+			}
+			continue
+		}
+
 		if err := wd.Succeed(); err != nil {
 			log.Error(err, "watchdog failure (succeed)")
 		}
-
-		podIP := string(buffer[:n])
 
 		key := clientAddr.IP.String()
 
@@ -304,4 +337,34 @@ func (c *Controller) isRunning() bool {
 // Stop stops the tunnel controller
 func (c *Controller) Stop() {
 	c.setRunning(false)
+}
+
+// admitPacket reports whether a packet received by the controller is valid.
+// A packet is admitted if:
+//   - sourceIP is in the seed range of the VPN bond devices, and
+//   - payload is a single global unicast IP address, the pod IP of the sender.
+//
+// seedSubnet is the seed range of the bond devices.
+// On success it returns the pod IP from the payload, an IPv4 address in its
+// 4-byte form and an IPv6 address in its 16-byte form. Otherwise podIP is nil
+// and err says which check failed.
+func admitPacket(sourceIP net.IP, payload []byte, seedSubnet *net.IPNet) (podIP net.IP, err error) {
+	const maxIPLen = 39 // typically 45, but we do not expect v4mapped
+	if !seedSubnet.Contains(sourceIP) {
+		return nil, fmt.Errorf("%s is not in the seedSubnet range %s", sourceIP, seedSubnet)
+	}
+	if len(payload) > maxIPLen {
+		return nil, fmt.Errorf("payload length %d exceeds max ip length", len(payload))
+	}
+	ip := net.ParseIP(string(payload))
+	if ip == nil {
+		return nil, fmt.Errorf("not valid ip") // payload from untrusted source not printed
+	}
+	if !ip.IsGlobalUnicast() {
+		return nil, fmt.Errorf("%s is not a global unicast ip", ip)
+	}
+	if ipv4 := ip.To4(); ipv4 != nil {
+		ip = ipv4
+	}
+	return ip, nil
 }
