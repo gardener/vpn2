@@ -58,17 +58,27 @@ var _ = Describe("Tunnel controller helpers", func() {
 	})
 
 	Describe("kubeApiserverData.linkName", func() {
-		It("builds a name using the last two bytes of the remote address", func() {
-			// Build a 16-byte IPv6-like address and set last two bytes deterministically
-			remote := net.ParseIP("2001:db8::1")
-			remote[14] = 0xAB
-			remote[15] = 0xCD
-
+		It("builds a name using the last four bytes of the remote address", func() {
 			d := &kubeApiserverData{
-				remoteAddr: remote,
+				remoteAddr: net.ParseIP("2001:db8::cafe:face"),
 			}
-			expected := fmt.Sprintf("%sip6tnl%02x%02x", constants.BondDevice, remote[len(remote)-2], remote[len(remote)-1])
-			Expect(d.linkName()).To(Equal(expected))
+			Expect(d.linkName()).To(Equal(fmt.Sprintf("%s-cafeface", constants.BondDevice)))
+		})
+
+		It("keeps leading zeros of each byte", func() {
+			d := &kubeApiserverData{
+				remoteAddr: net.ParseIP("2001:db8::a:1"),
+			}
+			Expect(d.linkName()).To(Equal(fmt.Sprintf("%s-000a0001", constants.BondDevice)))
+		})
+
+		It("produces a valid interface name matching the bond0+ iptables wildcard", func() {
+			d := &kubeApiserverData{
+				remoteAddr: net.ParseIP("2001:db8::ffff:ffff"),
+			}
+			name := d.linkName()
+			Expect(len(name)).To(BeNumerically("<=", unix.IFNAMSIZ-1)) // Linux limit: 15 chars
+			Expect(name).To(HavePrefix(constants.BondDevice))          // see vpn_client.SetIPTableRules
 		})
 	})
 
