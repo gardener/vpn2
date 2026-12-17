@@ -178,81 +178,30 @@ func (t *logThrottle) allow(now time.Time) (suppressed int, ok bool) {
 
 // Run runs the tunnel controller
 func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
-	ips, err := network.GetLinkIPAddressesByName(constants.BondDevice, network.ScopeUniverse)
+	localBondAddr, seedSubnet, err := c.resolveAddresses()
 	if err != nil {
 		return err
 	}
-	if len(ips) == 0 {
-		return fmt.Errorf("no IP addresses found for %s", constants.BondDevice)
-	}
-	if len(ips[0]) != 16 {
-		return fmt.Errorf("expected ipv6 address for %s, got %s", constants.BondDevice, ips[0])
-	}
-	if len(c.config.VPNNetwork.IP) == 0 {
-		return fmt.Errorf("VPNNetwork not configured")
-	}
-	seedSubnet := network.BondingSeedClientSubnet(c.config.VPNNetwork.ToIPNet())
+
 	admissionFailureThrottle := logThrottle{
 		interval: logThrottleInterval,
 	}
 
-	localBond := ips[0]
-	localAddress := net.UDPAddr{
-		IP:   localBond,
-		Port: tunnelControllerPort,
-	}
-
 	wd, err := NewWatchdog(log, c.config.WatchdogWindowSize, c.config.WatchdogThreshold, c.config.WatchdogCooldown, c.config.WatchdogCooldown, func() error {
-		for clientIndex := range c.config.HAVPNClients {
-			endpoint := fmt.Sprintf("127.0.0.1:%d", constants.ManagementPort+clientIndex)
-			log.Info("watchdog triggered: restarting vpn-shoot-client", "clientIndex", clientIndex, "endpoint", endpoint)
-			conn, err := net.Dial("tcp", endpoint)
-			if err != nil {
-				return err
-			}
-
-			_, err = conn.Write([]byte("signal SIGHUP\n"))
-			if err != nil {
-				_ = conn.Close()
-				return err
-			}
-			_ = conn.Close()
-		}
-		return nil
+		return c.restartVPNClients(log)
 	})
-
 	if err != nil {
 		return err
 	}
 
-	handleListenError := func() error {
-		var ipFlags string
-		ipAddr, err2 := network.GetLinkIPAddrForIP(constants.BondDevice, localBond)
-		if err2 != nil {
-			ipFlags = fmt.Errorf("getting link IP address failed: %w", err2).Error()
-		} else {
-			ipFlags = network.IPAddrFlagsToString(ipAddr.Flags)
-		}
-		return fmt.Errorf("error listening on UDP: %w (ip: %s %s)", err, localBond.String(), ipFlags)
-	}
-
-	var conn *net.UDPConn
-	for i := 0; i < retriesToListen; i++ {
-		conn, err = net.ListenUDP("udp6", &localAddress)
-		if err != nil {
-			log.Error(handleListenError(), "listening for UDP6 failed, retrying...", "attempt", i+1)
-		} else {
-			break
-		}
-		time.Sleep(retryListenWait)
-	}
+	conn, err := listen(log, localBondAddr)
 	if err != nil {
-		return handleListenError()
+		return err
 	}
 	defer conn.Close()
-
-	log.Info("server listening for UDP6 packages on IP of bond device", "address", localAddress.String())
+	log.Info("server listening for UDP6 packages on IP of bond device", "address", localBondAddr.String())
 	c.setRunning(true)
+
 	buffer := make([]byte, 1024)
 	for {
 		if ctx.Err() != nil {
@@ -291,7 +240,7 @@ func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 		if data == nil {
 			data = &kubeApiserverData{
 				log:        log,
-				localAddr:  localBond,
+				localAddr:  localBondAddr.IP,
 				remoteAddr: clientAddr.IP,
 				podIP:      podIP,
 			}
@@ -309,6 +258,82 @@ func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 			go c.clean()
 		}
 	}
+}
+
+// resolveAddresses returns the address the controller listens on (the first
+// address of the bond device, on tunnelControllerPort) and the seed client
+// subnet derived from the configured VPN network.
+func (c *Controller) resolveAddresses() (localBondAddr *net.UDPAddr, seedSubnet *net.IPNet, err error) {
+	ips, err := network.GetLinkIPAddressesByName(constants.BondDevice, network.ScopeUniverse)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(ips) == 0 {
+		return nil, nil, fmt.Errorf("no IP addresses found for %s", constants.BondDevice)
+	}
+	if len(ips[0]) != 16 {
+		return nil, nil, fmt.Errorf("expected ipv6 address for %s, got %s", constants.BondDevice, ips[0])
+	}
+	localBondAddr = &net.UDPAddr{
+		IP:   ips[0],
+		Port: tunnelControllerPort,
+	}
+	if len(c.config.VPNNetwork.IP) == 0 {
+		return nil, nil, fmt.Errorf("VPNNetwork not configured")
+	}
+	seedSubnet = network.BondingSeedClientSubnet(c.config.VPNNetwork.ToIPNet())
+	return localBondAddr, seedSubnet, nil
+}
+
+// restartVPNClients asks every HA VPN client to restart by sending SIGHUP
+// through its management port. It is the action of the watchdog.
+func (c *Controller) restartVPNClients(log logr.Logger) error {
+	for clientIndex := range c.config.HAVPNClients {
+		endpoint := fmt.Sprintf("127.0.0.1:%d", constants.ManagementPort+clientIndex)
+		log.Info("watchdog triggered: restarting vpn-shoot-client", "clientIndex", clientIndex, "endpoint", endpoint)
+		conn, err := net.Dial("tcp", endpoint)
+		if err != nil {
+			return err
+		}
+		_, err = conn.Write([]byte("signal SIGHUP\n"))
+		if err != nil {
+			_ = conn.Close()
+			return err
+		}
+		_ = conn.Close()
+	}
+	return nil
+}
+
+// listen opens the UDP6 socket on addr. It tries up to retriesToListen times,
+// retryListenWait apart, and returns the last error with details about addr.
+func listen(log logr.Logger, addr *net.UDPAddr) (*net.UDPConn, error) {
+	var err error
+	for i := range retriesToListen {
+		if i > 0 {
+			time.Sleep(retryListenWait)
+		}
+		var conn *net.UDPConn
+		conn, err = net.ListenUDP("udp6", addr)
+		if err == nil {
+			return conn, nil
+		}
+		log.Error(enrichListenError(addr, err), "listening for UDP6 failed", "attempt", i+1)
+	}
+	return nil, enrichListenError(addr, err)
+}
+
+// enrichListenError wraps listenError with the address and the flags it has on
+// the bond device, to help diagnose why listening failed.
+func enrichListenError(addr *net.UDPAddr, listenError error) error {
+	var ipFlags string
+	ipAddr, err := network.GetLinkIPAddrForIP(constants.BondDevice, addr.IP)
+	if err != nil {
+		ipFlags = fmt.Errorf("getting link IP address failed: %w", err).Error()
+	} else {
+		ipFlags = network.IPAddrFlagsToString(ipAddr.Flags)
+	}
+	return fmt.Errorf("error listening on UDP: %w (ip: %s %s)", listenError, addr, ipFlags)
 }
 
 func (c *Controller) clean() {
