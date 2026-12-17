@@ -125,9 +125,12 @@ func (d *kubeApiserverData) delete() {
 }
 
 func (d *kubeApiserverData) linkName() string {
-	// link name must be unique, so we use the last two bytes of the remote address as it is chosen from a /112 range.
-	// The link name must be 15 characters or less in Linux.
-	return fmt.Sprintf("%sip6tnl%02x%02x", constants.BondDevice, d.remoteAddr[len(d.remoteAddr)-2], d.remoteAddr[len(d.remoteAddr)-1])
+	// The link name must be unique per remote address. Remote addresses are in
+	// the seed client /96 (see admitPacket), so they differ only in the last
+	// four bytes, which are encoded in full. The name must start with
+	// constants.BondDevice to match the "bond0+" iptables rules (see
+	// vpn_client.SetIPTableRules), and must be 15 characters or less in Linux.
+	return fmt.Sprintf("%s-%x", constants.BondDevice, []byte(d.remoteAddr[len(d.remoteAddr)-4:]))
 }
 
 func (d *kubeApiserverData) _setFailed(err error) {
