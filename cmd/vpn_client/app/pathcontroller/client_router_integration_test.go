@@ -661,13 +661,13 @@ func runFwmarkSwitchUnderLoadScenario() {
 	Expect(runIP("link", "add", vethHost, "type", "veth", "peer", "name", vethPeer)).To(Succeed())
 	Expect(runIP("link", "set", vethPeer, "netns", nsName)).To(Succeed())
 
-	Expect(runIP("addr", "add", "2001:db8:2::101/64", "dev", vethHost)).To(Succeed())
-	Expect(runIP("addr", "add", "2001:db8:2::102/64", "dev", vethHost)).To(Succeed())
+	Expect(runIP("addr", "add", "2001:db8:2::101/64", "dev", vethHost, "nodad")).To(Succeed())
+	Expect(runIP("addr", "add", "2001:db8:2::102/64", "dev", vethHost, "nodad")).To(Succeed())
 	Expect(runIP("link", "set", vethHost, "up")).To(Succeed())
 
 	Expect(runIP("-n", nsName, "link", "set", "lo", "up")).To(Succeed())
-	Expect(runIP("-n", nsName, "addr", "add", "2001:db8:2::201/64", "dev", vethPeer)).To(Succeed())
-	Expect(runIP("-n", nsName, "addr", "add", "2001:db8:2::202/64", "dev", vethPeer)).To(Succeed())
+	Expect(runIP("-n", nsName, "addr", "add", "2001:db8:2::201/64", "dev", vethPeer, "nodad")).To(Succeed())
+	Expect(runIP("-n", nsName, "addr", "add", "2001:db8:2::202/64", "dev", vethPeer, "nodad")).To(Succeed())
 	Expect(runIP("-n", nsName, "link", "set", vethPeer, "up")).To(Succeed())
 
 	Expect(runIP("-6", "tunnel", "add", link0, "mode", "any", "local", "2001:db8:2::101", "remote", "2001:db8:2::201", "dev", vethHost)).To(Succeed())
