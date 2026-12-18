@@ -94,6 +94,16 @@ var _ = Describe("Tunnel controller helpers", func() {
 			Expect(d.needsUpdate(net.ParseIP("10.0.0.2"))).To(BeTrue())
 		})
 
+		It("logs a pod IP change as a bond address conflict", func() {
+			logBuf := &lockedBuffer{}
+			log, err := logger.NewZapLogger("debug", "text", zap.WriteTo(logBuf))
+			Expect(err).NotTo(HaveOccurred())
+			d.log = log
+
+			d.needsUpdate(net.ParseIP("10.0.0.2"))
+			Expect(logBuf.String()).To(ContainSubstring("bond address conflict"))
+		})
+
 		It("returns false when creation is complete", func() {
 			d.creationComplete = true
 			Expect(d.needsUpdate(net.ParseIP("10.0.0.1"))).To(BeFalse())
