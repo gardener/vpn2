@@ -6,6 +6,7 @@ package tunnel
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"sync"
@@ -65,7 +66,11 @@ func (d *kubeApiserverData) needsUpdate(podIP net.IP) bool {
 	defer d.lock.Unlock()
 
 	if !d.podIP.Equal(podIP) {
-		d.log.Info("pod IP changed:", "old", d.podIP, "new", podIP)
+		// The bond address is derived from the pod name, and a pod keeps its IP for its lifetime.
+		// A different pod IP therefore means two kube-apiserver pods share this address, because
+		// their pod names have the same hash (see network.BondingSeedClientAddress).
+		d.log.Error(errors.New("bond address conflict"), "pod IP changed, delete one of the kube-apiserver pods",
+			"remoteAddr", d.remoteAddr, "old", d.podIP, "new", podIP)
 		return true
 	}
 	if d.creationComplete {
