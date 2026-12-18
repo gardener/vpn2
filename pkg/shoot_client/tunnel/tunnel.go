@@ -22,6 +22,7 @@ import (
 
 const (
 	tunnelControllerPort   = 5400
+	maxKubeApiservers      = 64
 	cleanUpPeriod          = 15 * time.Minute
 	creationFailureBackoff = 30 * time.Second
 	expirationDuration     = 10 * time.Minute
@@ -33,9 +34,10 @@ const (
 // NewController creates a new tunnel controller server.
 func NewController(cfg *config.TunnelController) *Controller {
 	return &Controller{
-		config:         cfg,
-		kubeApiservers: map[string]*kubeApiserverData{},
-		nextClean:      time.Now().Add(cleanUpPeriod),
+		config:            cfg,
+		kubeApiservers:    map[string]*kubeApiserverData{},
+		nextClean:         time.Now().Add(cleanUpPeriod),
+		maxKubeApiservers: maxKubeApiservers,
 	}
 }
 
@@ -148,11 +150,12 @@ func (d *kubeApiserverData) isOutdated() bool {
 
 // Controller is a server receiving UDP requests to create ipv6tnl devices.
 type Controller struct {
-	config         *config.TunnelController
-	lock           sync.Mutex
-	kubeApiservers map[string]*kubeApiserverData
-	nextClean      time.Time
-	running        bool
+	config            *config.TunnelController
+	lock              sync.Mutex
+	kubeApiservers    map[string]*kubeApiserverData
+	maxKubeApiservers int
+	nextClean         time.Time
+	running           bool
 }
 
 // logThrottle helps rate-limit log entries so that at most one is logged per
@@ -186,9 +189,8 @@ func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 		return err
 	}
 
-	admissionFailureThrottle := logThrottle{
-		interval: logThrottleInterval,
-	}
+	admissionFailureThrottle := &logThrottle{interval: logThrottleInterval}
+	registrationFailureThrottle := &logThrottle{interval: logThrottleInterval}
 
 	wd, err := NewWatchdog(log, c.config.WatchdogWindowSize, c.config.WatchdogThreshold, c.config.WatchdogCooldown, c.config.WatchdogCooldown, func() error {
 		return c.restartVPNClients(log)
@@ -236,21 +238,18 @@ func (c *Controller) Run(ctx context.Context, log logr.Logger) error {
 			log.Error(err, "watchdog failure (succeed)")
 		}
 
-		key := clientAddr.IP.String()
-
-		c.lock.Lock()
-		data := c.kubeApiservers[key]
-		if data == nil {
-			data = &kubeApiserverData{
-				log:        log,
-				localAddr:  localBondAddr.IP,
-				remoteAddr: clientAddr.IP,
-				podIP:      podIP,
+		data, err := c.register(log, localBondAddr.IP, clientAddr.IP, podIP)
+		if err != nil {
+			suppressed, allow := registrationFailureThrottle.allow(time.Now())
+			if allow {
+				log.Error(err, "apiserver not registered",
+					"remoteAddr", clientAddr.IP,
+					"podIP", podIP,
+					"suppressed", suppressed,
+				)
 			}
-			log.Info("new kube-apiserver", "remoteAddr", clientAddr.IP, "podIP", podIP)
-			c.kubeApiservers[key] = data
+			continue
 		}
-		c.lock.Unlock()
 
 		data.setLastSeen()
 		if data.needsUpdate(podIP) {
@@ -337,6 +336,31 @@ func enrichListenError(addr *net.UDPAddr, listenError error) error {
 		ipFlags = network.IPAddrFlagsToString(ipAddr.Flags)
 	}
 	return fmt.Errorf("error listening on UDP: %w (ip: %s %s)", listenError, addr, ipFlags)
+}
+
+// register returns the entry for remoteAddr, creating it if it doesn't exist.
+// It returns an error if remoteAddr is new and the limit is reached.
+func (c *Controller) register(log logr.Logger, localAddr, remoteAddr, podIP net.IP) (*kubeApiserverData, error) {
+	c.lock.Lock()
+	defer c.lock.Unlock()
+
+	key := remoteAddr.String()
+	if data := c.kubeApiservers[key]; data != nil {
+		return data, nil
+	}
+	if len(c.kubeApiservers) >= c.maxKubeApiservers {
+		return nil, fmt.Errorf("kube-apiserver limit reached (%d)", c.maxKubeApiservers)
+	}
+	data := &kubeApiserverData{
+		log:        log,
+		localAddr:  localAddr,
+		remoteAddr: remoteAddr,
+		podIP:      podIP,
+	}
+	data.setLastSeen()
+	c.kubeApiservers[key] = data
+	log.Info("new kube-apiserver", "remoteAddr", remoteAddr, "podIP", podIP)
+	return data, nil
 }
 
 func (c *Controller) clean() {
