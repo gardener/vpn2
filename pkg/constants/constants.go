@@ -5,7 +5,6 @@
 package constants
 
 import (
-	"net"
 	"time"
 
 	"github.com/gardener/gardener/pkg/apis/core/v1beta1/constants"
@@ -30,6 +29,8 @@ const (
 	TunnelDevice = "tun0"
 	// VPNNetworkMask is the required prefix size for the VPN network.
 	VPNNetworkMask = 64
+	// DefaultVPNNetwork is the default IPv6 transfer network used by VPN.
+	DefaultVPNNetwork = "fd8f:6d53:b97a:1::/64"
 
 	BondingModeActiveBackup = "active-backup"
 	BondingModeBalanceRR    = "balance-rr"
@@ -69,15 +70,6 @@ const (
 )
 
 // BondingModes are the supported bonding modes for the HA VPN.
-var BondingModes = []string{BondingModeActiveBackup, BondingModeBalanceRR}
-
-// DefaultVPNNetwork is the default IPv6 transfer network used by VPN.
-var DefaultVPNNetwork net.IPNet
-
-func init() {
-	_, nw, err := net.ParseCIDR("fd8f:6d53:b97a:1::/64")
-	if err != nil {
-		panic(err)
-	}
-	DefaultVPNNetwork = *nw
+func BondingModes() []string {
+	return []string{BondingModeActiveBackup, BondingModeBalanceRR}
 }

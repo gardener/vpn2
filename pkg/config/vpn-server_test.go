@@ -12,7 +12,6 @@ import (
 	"github.com/onsi/gomega/types"
 
 	"github.com/gardener/vpn2/pkg/config"
-	"github.com/gardener/vpn2/pkg/constants"
 	"github.com/gardener/vpn2/pkg/network"
 )
 
@@ -153,7 +152,7 @@ var _ = Describe("GetVPNServerConfig", func() {
 				"VPN_NETWORK": "",
 			},
 			expectedMatcher: MatchFields(IgnoreExtras, Fields{
-				"VPNNetwork": Equal(network.ParseIPNetIgnoreError(constants.DefaultVPNNetwork.String())),
+				"VPNNetwork": Equal(config.DefaultVPNNetwork()),
 			}),
 		}),
 		Entry("missing LOCAL_NODE_IP should yield env default", testCase{

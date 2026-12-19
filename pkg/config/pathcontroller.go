@@ -33,11 +33,7 @@ func GetPathControllerConfig(log logr.Logger) (PathController, error) {
 		return cfg, err
 	}
 	if cfg.VPNNetwork.String() == "" {
-		var err error
-		cfg.VPNNetwork, err = getVPNNetworkDefault()
-		if err != nil {
-			return PathController{}, err
-		}
+		cfg.VPNNetwork = DefaultVPNNetwork()
 	}
 	if err := validateVPNNetworkCIDR(cfg.VPNNetwork); err != nil {
 		return PathController{}, err

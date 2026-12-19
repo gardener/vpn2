@@ -57,11 +57,7 @@ func GetVPNClientConfig() (VPNClient, error) {
 		return cfg, err
 	}
 	if cfg.VPNNetwork.String() == "" {
-		var err error
-		cfg.VPNNetwork, err = getVPNNetworkDefault()
-		if err != nil {
-			return VPNClient{}, err
-		}
+		cfg.VPNNetwork = DefaultVPNNetwork()
 	}
 	if err := validateVPNNetworkCIDR(cfg.VPNNetwork); err != nil {
 		return VPNClient{}, err
@@ -80,8 +76,8 @@ func GetVPNClientConfig() (VPNClient, error) {
 		if cfg.HAVPNClients > 0 && cfg.HAVPNServers == 0 {
 			return VPNClient{}, fmt.Errorf("HA_VPN_CLIENTS is set to %d but HA_VPN_SERVERS is set to 0", cfg.HAVPNClients)
 		}
-		if slices.Contains(constants.BondingModes, cfg.BondingMode) == false {
-			return VPNClient{}, fmt.Errorf("BONDING_MODE must be one of %v, but is set to %q", constants.BondingModes, cfg.BondingMode)
+		if slices.Contains(constants.BondingModes(), cfg.BondingMode) == false {
+			return VPNClient{}, fmt.Errorf("BONDING_MODE must be one of %v, but is set to %q", constants.BondingModes(), cfg.BondingMode)
 		}
 	}
 
