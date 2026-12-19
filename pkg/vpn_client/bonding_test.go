@@ -45,7 +45,7 @@ var _ = Describe("ConfigureBonding", Serial, func() {
 
 		cfg = &config.VPNClient{
 			IsShootClient:  true,
-			VPNNetwork:     network.CIDR(constants.DefaultVPNNetwork),
+			VPNNetwork:     config.DefaultVPNNetwork(),
 			VPNClientIndex: 0,
 			HAVPNServers:   uint(2),
 			HAVPNClients:   uint(2),
