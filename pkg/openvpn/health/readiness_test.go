@@ -1,7 +1,10 @@
 package health
 
 import (
+	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -11,38 +14,55 @@ import (
 
 var _ = Describe("OpenVPN Server Readiness/Liveness", func() {
 	type testCase struct {
-		name           string
-		updateInterval int
-		isHA           bool
-		expectAlive    bool
-		expectReady    bool
+		name        string
+		isHA        bool
+		expectAlive bool
+		expectReady bool
 	}
 
-	largeInterval := int((24 * time.Hour).Seconds() * 365)
+	timeLine := regexp.MustCompile(`(?m)^TIME,.*$`)
+
+	// prepareStatusFile copies the fixture to a temp dir. If fresh is true, the `TIME` line is set to now,
+	// otherwise the (old) fixture timestamp is kept so that the status is stale.
+	// A missing fixture stays missing.
+	prepareStatusFile := func(name string, fresh bool) string {
+		dst := filepath.Join(GinkgoT().TempDir(), name)
+		data, err := os.ReadFile(filepath.Join("test", name))
+		if os.IsNotExist(err) {
+			return dst
+		}
+		Expect(err).NotTo(HaveOccurred())
+		if fresh {
+			now := time.Now().UTC()
+			data = timeLine.ReplaceAll(data, []byte(fmt.Sprintf("TIME,%s,%d", now.Format(time.DateTime), now.Unix())))
+		}
+		Expect(os.WriteFile(dst, data, 0o600)).To(Succeed())
+		return dst
+	}
 
 	// Define test cases for each fixture and mode
 	cases := []testCase{
 		// openvpn-ready.status
-		{"openvpn-ready.status", largeInterval, false, true, true},
-		{"openvpn-ready.status", largeInterval, true, true, true},
+		{"openvpn-ready.status", false, true, true},
+		{"openvpn-ready.status", true, true, true},
 		// openvpn-not-ready.status
-		{"openvpn-not-ready.status", largeInterval, false, true, false},
-		{"openvpn-not-ready.status", largeInterval, true, true, false},
+		{"openvpn-not-ready.status", false, true, false},
+		{"openvpn-not-ready.status", true, true, false},
 		// openvpn-nonha-ready.status
-		{"openvpn-nonha-ready.status", largeInterval, false, true, true},
-		{"openvpn-nonha-ready.status", largeInterval, true, true, false},
+		{"openvpn-nonha-ready.status", false, true, true},
+		{"openvpn-nonha-ready.status", true, true, false},
 		// openvpn-empty.status
-		{"openvpn-empty.status", 1, false, false, true},
-		{"openvpn-empty.status", 1, true, false, false},
+		{"openvpn-empty.status", false, false, true},
+		{"openvpn-empty.status", true, false, false},
 		// openvpn-ready-ipv6.status
-		{"openvpn-ready-ipv6.status", largeInterval, false, true, true},
-		{"openvpn-ready-ipv6.status", largeInterval, true, true, true},
+		{"openvpn-ready-ipv6.status", false, true, true},
+		{"openvpn-ready-ipv6.status", true, true, true},
 		// openvpn27-ready-ipv6.status
-		{"openvpn27-ready-ipv6.status", largeInterval, false, true, true},
-		{"openvpn27-ready-ipv6.status", largeInterval, true, true, true},
+		{"openvpn27-ready-ipv6.status", false, true, true},
+		{"openvpn27-ready-ipv6.status", true, true, true},
 		// does-not-exist.status
-		{"does-not-exist.status", 1, false, false, false},
-		{"does-not-exist.status", 1, true, false, false},
+		{"does-not-exist.status", false, false, false},
+		{"does-not-exist.status", true, false, false},
 	}
 
 	for _, c := range cases {
@@ -55,8 +75,7 @@ var _ = Describe("OpenVPN Server Readiness/Liveness", func() {
 
 		}()+")", func() {
 			cfg := NewDefaultConfig()
-			cfg.OpenVPNStatusPath = filepath.Join("test", tc.name)
-			cfg.OpenVPNStatusUpdateInterval = tc.updateInterval
+			cfg.OpenVPNStatusPath = prepareStatusFile(tc.name, tc.expectAlive)
 			cfg.IsHA = tc.isHA
 
 			alive := IsAlive(cfg, logr.Discard())
