@@ -14,6 +14,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
+	"github.com/gardener/vpn2/pkg/config"
 	"github.com/gardener/vpn2/pkg/constants"
 	"github.com/gardener/vpn2/pkg/network"
 )
@@ -21,7 +22,7 @@ import (
 // makeClients returns n netip.Addr values derived from the DefaultVPNNetwork, one per shoot
 // client index, mirroring how setupRouting receives them in production.
 func makeClients(n int) []netip.Addr {
-	ips := network.AllBondingShootClientIPs(&constants.DefaultVPNNetwork, n)
+	ips := network.AllBondingShootClientIPs(config.DefaultVPNNetwork().ToIPNet(), n)
 	addrs := make([]netip.Addr, n)
 	for i, ip := range ips {
 		addr, ok := netip.AddrFromSlice(ip)

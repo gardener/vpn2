@@ -17,5 +17,8 @@ TODO
 # gosec
 gosec-report.sarif
 
+# ginkgo
+*.test
+
 .claude
 CLAUDE.md

@@ -10,11 +10,11 @@ import (
 	"net"
 	"testing"
 
-	"github.com/gardener/vpn2/pkg/constants"
 	. "github.com/gardener/vpn2/pkg/network"
 )
 
-var vpnNetwork = &constants.DefaultVPNNetwork
+// Literal, so these tests don't depend on the config package.
+var vpnNetwork = ParseIPNetIgnoreError("fd8f:6d53:b97a:1::/64").ToIPNet()
 
 func Test_BondingShootClientIP(t *testing.T) {
 	tt := []struct {

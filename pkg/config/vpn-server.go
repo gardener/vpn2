@@ -34,11 +34,7 @@ func GetVPNServerConfig(log logr.Logger) (VPNServer, error) {
 		return cfg, err
 	}
 	if cfg.VPNNetwork.String() == "" {
-		var err error
-		cfg.VPNNetwork, err = getVPNNetworkDefault()
-		if err != nil {
-			return VPNServer{}, err
-		}
+		cfg.VPNNetwork = DefaultVPNNetwork()
 	}
 	if err := validateVPNNetworkCIDR(cfg.VPNNetwork); err != nil {
 		return VPNServer{}, err
