@@ -94,6 +94,16 @@ var _ = Describe("Tunnel controller helpers", func() {
 			Expect(d.needsUpdate(net.ParseIP("10.0.0.2"))).To(BeTrue())
 		})
 
+		It("logs a pod IP change as a bond address conflict", func() {
+			logBuf := &lockedBuffer{}
+			log, err := logger.NewZapLogger("debug", "text", zap.WriteTo(logBuf))
+			Expect(err).NotTo(HaveOccurred())
+			d.log = log
+
+			d.needsUpdate(net.ParseIP("10.0.0.2"))
+			Expect(logBuf.String()).To(ContainSubstring("bond address conflict"))
+		})
+
 		It("returns false when creation is complete", func() {
 			d.creationComplete = true
 			Expect(d.needsUpdate(net.ParseIP("10.0.0.1"))).To(BeFalse())
@@ -125,6 +135,88 @@ var _ = Describe("Tunnel controller helpers", func() {
 			d := &kubeApiserverData{}
 			d.lastSeen = time.Now()
 			Expect(d.isOutdated()).To(BeFalse())
+		})
+	})
+
+	Describe("Controller.register", func() {
+		var (
+			c         *Controller
+			localAddr net.IP
+			podIP     net.IP
+		)
+
+		// remote returns a distinct remote bond address per index.
+		remote := func(i int) net.IP {
+			return net.ParseIP(fmt.Sprintf("2001:db8::1:%x", i))
+		}
+
+		BeforeEach(func() {
+			c = NewController(config.DefaultTunnelControllerConfig())
+			c.maxKubeApiservers = 2
+			localAddr = net.ParseIP("2001:db8::b:0")
+			podIP = net.ParseIP("10.0.0.5").To4()
+		})
+
+		It("defaults the limit to 64", func() {
+			c := NewController(config.DefaultTunnelControllerConfig())
+			Expect(c.maxKubeApiservers).To(Equal(64))
+		})
+
+		It("registers new kube-apiservers below the limit", func() {
+			for i := range 2 {
+				data, err := c.register(logr.Discard(), localAddr, remote(i), podIP)
+				Expect(err).NotTo(HaveOccurred())
+				Expect(data).NotTo(BeNil())
+				Expect(data.remoteAddr).To(Equal(remote(i)))
+				Expect(data.localAddr).To(Equal(localAddr))
+				Expect(data.podIP).To(Equal(podIP))
+				Expect(data.isOutdated()).To(BeFalse())
+			}
+			Expect(c.kubeApiservers).To(HaveLen(2))
+		})
+
+		It("rejects a new kube-apiserver at the limit", func() {
+			for i := range 2 {
+				_, err := c.register(logr.Discard(), localAddr, remote(i), podIP)
+				Expect(err).NotTo(HaveOccurred())
+			}
+
+			data, err := c.register(logr.Discard(), localAddr, remote(2), podIP)
+			Expect(err).To(MatchError(ContainSubstring("limit")))
+			Expect(data).To(BeNil())
+			Expect(c.kubeApiservers).To(HaveLen(2))
+			Expect(c.kubeApiservers).NotTo(HaveKey(remote(2).String()))
+		})
+
+		It("keeps returning already registered kube-apiservers at the limit", func() {
+			first, err := c.register(logr.Discard(), localAddr, remote(0), podIP)
+			Expect(err).NotTo(HaveOccurred())
+			_, err = c.register(logr.Discard(), localAddr, remote(1), podIP)
+			Expect(err).NotTo(HaveOccurred())
+
+			again, err := c.register(logr.Discard(), localAddr, remote(0), podIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(again).To(BeIdenticalTo(first))
+			Expect(c.kubeApiservers).To(HaveLen(2))
+		})
+
+		It("accepts a new kube-apiserver again once an outdated one is cleaned up", func() {
+			old, err := c.register(logr.Discard(), localAddr, remote(0), podIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.kubeApiservers).To(HaveLen(1))
+
+			_, err = c.register(logr.Discard(), localAddr, remote(1), podIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.kubeApiservers).To(HaveLen(2))
+
+			old.lastSeen = time.Now().Add(-expirationDuration - time.Second)
+			c.clean() // no link exists for the entry, so deleting it is a no-op
+			Expect(c.kubeApiservers).To(HaveLen(1))
+
+			_, err = c.register(logr.Discard(), localAddr, remote(2), podIP)
+			Expect(err).NotTo(HaveOccurred())
+			Expect(c.kubeApiservers).To(HaveLen(2))
+			Expect(c.kubeApiservers).NotTo(HaveKey(remote(0).String()))
 		})
 	})
 
@@ -451,6 +543,39 @@ var _ = Describe("Controller Run", Serial, func() {
 		c.lock.Lock()
 		defer c.lock.Unlock()
 		Expect(c.kubeApiservers).To(BeEmpty())
+	})
+
+	It("rejects a new kube-apiserver when the limit is reached", func() {
+		c.lock.Lock()
+		c.maxKubeApiservers = 1
+		c.lock.Unlock()
+
+		// a second seed client address, also on the loopback device
+		otherSeedAddr := network.BondingSeedClientAddress(cfg.VPNNetwork.ToIPNet(), "kube-apiserver-1")
+		loopback, err := netlink.LinkByName("lo")
+		Expect(err).NotTo(HaveOccurred())
+		otherLoopbackAddr := &netlink.Addr{IPNet: &net.IPNet{IP: otherSeedAddr.IP, Mask: net.CIDRMask(128, 128)}, Flags: unix.IFA_F_NODAD}
+		Expect(netlink.AddrAdd(loopback, otherLoopbackAddr)).To(Succeed())
+		DeferCleanup(func() {
+			Expect(netlink.AddrDel(loopback, otherLoopbackAddr)).To(Succeed())
+		})
+
+		send(seedAddr.IP, "10.0.0.5")
+		Eventually(func(g Gomega) {
+			c.lock.Lock()
+			defer c.lock.Unlock()
+			g.Expect(c.kubeApiservers).To(HaveKey(seedAddr.IP.String()))
+		}, "3s", "100ms").Should(Succeed())
+
+		send(otherSeedAddr.IP, "10.0.0.6")
+		Eventually(func() string {
+			return logBuf.String()
+		}, "3s", "100ms").Should(ContainSubstring("kube-apiserver limit reached"))
+
+		c.lock.Lock()
+		defer c.lock.Unlock()
+		Expect(c.kubeApiservers).To(HaveLen(1))
+		Expect(c.kubeApiservers).To(HaveKey(seedAddr.IP.String()))
 	})
 
 	It("triggers a timeout when no udp packets arrive", func() {
